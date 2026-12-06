@@ -1,3 +1,4 @@
+
 name: build
 
 on:
@@ -112,200 +113,59 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Gradle wrapper:"
           grep '^distributionUrl=' \
             gradle/wrapper/gradle-wrapper.properties || true
 
+          echo
+          echo "Version catalog:"
           grep -E \
             '^(agp|kotlin|ksp|firebase-bom|google-services|firebase-crashlytics-plugin|firebase-perf-plugin)[[:space:]]*=' \
             gradle/libs.versions.toml || true
 
-          grep -n -A12 -B4 \
+          echo
+          echo "F-Droid configuration:"
+          grep -n -A15 -B4 \
             'create("fdroid")' \
             app/build.gradle.kts || true
 
-      - name: Strip proprietary components
+      - name: Prepare F-Droid build
         if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Removing google-services.json..."
           rm -f app/google-services.json
 
           python3 <<'PY'
           from pathlib import Path
 
-          files = [
-              Path("build.gradle.kts"),
-              Path("app/build.gradle.kts"),
-          ]
+          path = Path("app/build.gradle.kts")
+          text = path.read_text()
 
-          patterns = [
-              "alias(libs.plugins.google.services)",
-              "alias(libs.plugins.firebase.crashlytics)",
-              "alias(libs.plugins.firebase.perf)",
-          ]
+          plugin = "    alias(libs.plugins.google.services)\n"
 
-          for path in files:
-              text = path.read_text()
-
-              for pattern in patterns:
-                  text = text.replace(
-                      pattern,
-                      f"// {pattern} // STRIPPED"
-                  )
-
+          if plugin in text:
+              text = text.replace(plugin, "", 1)
               path.write_text(text)
-          PY
-
-          python3 <<'PY'
-          from pathlib import Path
-
-          path = Path("app/build.gradle.kts")
-          lines = path.read_text().splitlines(keepends=True)
-
-          output = []
-          i = 0
-          found_firebase_block = False
-
-          while i < len(lines):
-              line = lines[i]
-
-              if "val firebaseFlavors = listOf(" in line:
-                  found_firebase_block = True
-                  print("Found firebaseFlavors block.")
-
-                  paren_depth = line.count("(") - line.count(")")
-                  i += 1
-
-                  while i < len(lines) and paren_depth > 0:
-                      paren_depth += (
-                          lines[i].count("(") -
-                          lines[i].count(")")
-                      )
-                      i += 1
-
-                  while i < len(lines):
-                      if "firebaseFlavors.forEach" in lines[i]:
-                          break
-
-                      i += 1
-
-                  if i >= len(lines):
-                      raise SystemExit(
-                          "::error::Found firebaseFlavors declaration "
-                          "but could not find firebaseFlavors.forEach."
-                      )
-
-                  brace_depth = 0
-
-                  while i < len(lines):
-                      brace_depth += lines[i].count("{")
-                      brace_depth -= lines[i].count("}")
-                      i += 1
-
-                      if brace_depth <= 0:
-                          break
-
-                  if brace_depth != 0:
-                      raise SystemExit(
-                          "::error::Firebase forEach block has "
-                          "unbalanced braces."
-                      )
-
-                  continue
-
-              output.append(line)
-              i += 1
-
-          if not found_firebase_block:
-              print(
-                  "::warning::No firebaseFlavors block found. "
-                  "This may be expected for a future upstream version."
-              )
-
-          path.write_text("".join(output))
-          PY
-
-          python3 <<'PY'
-          from pathlib import Path
-
-          path = Path("app/build.gradle.kts")
-          text = path.read_text()
-
-          replacements = {
-              'manifestPlaceholders["analyticsCollectionEnabled"] = true':
-              'manifestPlaceholders["analyticsCollectionEnabled"] = false',
-
-              'manifestPlaceholders["crashlyticsCollectionEnabled"] = true':
-              'manifestPlaceholders["crashlyticsCollectionEnabled"] = false',
-
-              'manifestPlaceholders["performanceCollectionEnabled"] = true':
-              'manifestPlaceholders["performanceCollectionEnabled"] = false',
-          }
-
-          for old, new in replacements.items():
-              if old in text:
-                  print(f"Replacing: {old}")
-                  text = text.replace(old, new)
-
-          path.write_text(text)
-          PY
-
-          echo "Removing direct Firebase Analytics dependency from WeatherService..."
-
-          python3 <<'PY'
-          from pathlib import Path
-
-          path = Path(
-              "app/src/main/java/"
-              "com/neilturner/aerialviews/services/weather/"
-              "WeatherService.kt"
-          )
-
-          text = path.read_text()
-
-          firebase_import = (
-              "import com.google.firebase.analytics.FirebaseAnalytics\n"
-          )
-
-          if firebase_import in text:
-              text = text.replace(firebase_import, "")
-              print("Removed FirebaseAnalytics import.")
-          else:
-              print("FirebaseAnalytics import was not present.")
-
-          old = 'putDouble(FirebaseAnalytics.Param.VALUE, totalUpdates.toDouble())'
-          new = 'putDouble("value", totalUpdates.toDouble())'
-
-          if old in text:
-              text = text.replace(old, new)
-              print("Replaced FirebaseAnalytics.Param.VALUE with \"value\".")
-          elif 'FirebaseAnalytics.Param.VALUE' in text:
+              print("Removed Google Services plugin.")
+          elif "alias(libs.plugins.google.services)" in text:
               raise SystemExit(
-                  "::error::WeatherService still contains "
-                  "FirebaseAnalytics.Param.VALUE, but the expected "
-                  "expression was not found."
+                  "Unexpected Google Services plugin declaration."
+              )
+          else:
+              print("Google Services plugin already absent.")
+
+          if 'create("fdroid")' not in text:
+              raise SystemExit("Upstream F-Droid flavour is missing.")
+
+          if "firebaseFlavors" not in text:
+              raise SystemExit(
+                  "Upstream Firebase flavour exclusion is missing."
               )
 
-          path.write_text(text)
+          print("Verified upstream F-Droid configuration.")
           PY
-
-          if grep -RniE \
-              'com\.google\.firebase|FirebaseAnalytics|FirebaseCrashlytics' \
-              app/src/main \
-              --include='*.kt' \
-              --include='*.java'
-          then
-              echo "::error::Direct Firebase references remain in common source."
-              exit 1
-          fi
-
-          grep -RniE \
-              'firebase|google\.services|crashlytics|performance' \
-              build.gradle.kts \
-              app/build.gradle.kts \
-              || true
 
       - name: Configure ABI splits
         if: steps.check.outputs.skip != 'true'
@@ -323,11 +183,11 @@ jobs:
 
           if marker not in text:
               raise SystemExit(
-                  "::error::Could not find 'android {' in app/build.gradle.kts"
+                  "Could not find android block in app/build.gradle.kts"
               )
 
           if "isUniversalApk = true" in text:
-              print("ABI split configuration already exists; leaving it unchanged.")
+              print("ABI split configuration already exists.")
           else:
               abi_config = '''
               splits {
@@ -353,15 +213,14 @@ jobs:
               )
 
               path.write_text(text)
-
               print("Added ABI split configuration.")
           PY
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         if: steps.check.outputs.skip != 'true'
         uses: actions/setup-java@v6
         with:
-          java-version: "21"
+          java-version: "25"
           distribution: "temurin"
 
       - name: Setup Gradle
@@ -426,7 +285,7 @@ jobs:
             --no-daemon \
             --stacktrace
 
-      - name: Build FOSS Release APKs
+      - name: Build F-Droid Release APKs
         if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
@@ -445,106 +304,73 @@ jobs:
           set -euo pipefail
 
           RELEASE_TAG="${{ steps.tag.outputs.upstream_tag }}"
-          OUTPUT_DIR="app/build/outputs/apk"
+          OUTPUT_DIR="app/build/outputs/apk/fdroid/release"
           RELEASE_DIR="release-apks"
 
           mkdir -p "$RELEASE_DIR"
-          find "$OUTPUT_DIR" \
-            -type f \
-            -name "*.apk" \
-            -print \
-            | sort
 
-          echo
-
-          ARM64="$(
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -iname "*arm64-v8a*" |
-            head -n 1
-          )"
-
-          ARM32="$(
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -iname "*armeabi-v7a*" |
-            head -n 1
-          )"
-
-          X86="$(
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -iname "*x86*" \
-              ! -iname "*x86_64*" |
-            head -n 1
-          )"
-
-          X86_64="$(
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -iname "*x86_64*" |
-            head -n 1
-          )"
-
-          UNIVERSAL="$(
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -iname "*universal*" |
-            head -n 1
-          )"
-
-          FAILED=0
-
-          check_apk() {
-            local name="$1"
-            local path="$2"
-
-            if [ -z "$path" ]; then
-              echo "::error::Could not find $name APK."
-              FAILED=1
-            else
-              echo "Found $name: $path"
-            fi
-          }
-
-          check_apk "arm64-v8a" "$ARM64"
-          check_apk "armeabi-v7a" "$ARM32"
-          check_apk "x86" "$X86"
-          check_apk "x86_64" "$X86_64"
-          check_apk "universal" "$UNIVERSAL"
-
-          if [ "$FAILED" -ne 0 ]; then
-            echo
-            echo "::error::One or more expected APKs were not produced."
-            echo
-            echo "Complete APK output:"
-            find "$OUTPUT_DIR" \
-              -type f \
-              -name "*.apk" \
-              -print
+          if [ ! -d "$OUTPUT_DIR" ]; then
+            echo "::error::APK output directory not found: $OUTPUT_DIR"
+            find app/build/outputs/apk -type f -name "*.apk" || true
             exit 1
           fi
 
-          cp "$ARM64" \
-            "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_arm64-v8a.apk"
+          echo "Generated APKs:"
+          find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.apk" -print
 
-          cp "$ARM32" \
-            "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_armeabi-v7a.apk"
+          copy_apk() {
+            local abi="$1"
+            local pattern="$2"
+            local matches=()
 
-          cp "$X86" \
+            while IFS= read -r file; do
+              matches+=("$file")
+            done < <(
+              find "$OUTPUT_DIR" \
+                -maxdepth 1 \
+                -type f \
+                -name "*.apk" |
+              grep -i -- "$pattern" || true
+            )
+
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one $abi APK, found ${#matches[@]}."
+              exit 1
+            fi
+
+            cp "${matches[0]}" \
+              "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_${abi}.apk"
+          }
+
+          copy_apk arm64-v8a arm64-v8a
+          copy_apk armeabi-v7a armeabi-v7a
+          copy_apk x86_64 x86_64
+
+          X86_MATCHES=()
+
+          while IFS= read -r file; do
+            X86_MATCHES+=("$file")
+          done < <(
+            find "$OUTPUT_DIR" \
+              -maxdepth 1 \
+              -type f \
+              -name "*.apk" |
+            grep -i "x86" |
+            grep -iv "x86_64" || true
+          )
+
+          if [ "${#X86_MATCHES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one x86 APK."
+            exit 1
+          fi
+
+          cp "${X86_MATCHES[0]}" \
             "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_x86.apk"
 
-          cp "$X86_64" \
-            "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_x86_64.apk"
+          copy_apk universal universal
 
-          cp "$UNIVERSAL" \
-            "$RELEASE_DIR/com.neilturner.aerialviews_${RELEASE_TAG}_universal.apk"
-
+          echo
+          echo "Prepared APK artifacts:"
           ls -lh "$RELEASE_DIR"
 
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
@@ -557,6 +383,8 @@ jobs:
           RELEASE_NAME: ${{ steps.tag.outputs.upstream_tag }}
           RELEASE_NOTES: ${{ steps.changelog.outputs.changelog }}
         run: |
+          set -euo pipefail
+
           gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             release-apks/*.apk \
@@ -570,3 +398,4 @@ jobs:
           rm -f "${{ github.workspace }}/release.keystore"
           rm -f signing/release.properties
           rm -f signing/legacy.properties
+          rm -f secrets.properties
