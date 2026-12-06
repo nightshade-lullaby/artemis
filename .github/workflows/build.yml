@@ -142,18 +142,21 @@ jobs:
           path = Path("app/build.gradle.kts")
           text = path.read_text()
 
-          plugin = "    alias(libs.plugins.google.services)\n"
+          plugins_to_remove = [
+              "alias(libs.plugins.google.services)",
+              "alias(libs.plugins.firebase.crashlytics)",
+          ]
 
-          if plugin in text:
-              text = text.replace(plugin, "", 1)
-              path.write_text(text)
-              print("Removed Google Services plugin.")
-          elif "alias(libs.plugins.google.services)" in text:
-              raise SystemExit(
-                  "Unexpected Google Services plugin declaration."
-              )
-          else:
-              print("Google Services plugin already absent.")
+          for plugin in plugins_to_remove:
+              if plugin in text:
+                  text = text.replace(
+                      plugin,
+                      f"// {plugin} // STRIPPED",
+                      1
+                  )
+                  print(f"Removed plugin application: {plugin}")
+
+          path.write_text(text)
 
           if 'create("fdroid")' not in text:
               raise SystemExit("Upstream F-Droid flavour is missing.")
