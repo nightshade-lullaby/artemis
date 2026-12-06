@@ -225,12 +225,6 @@ jobs:
           java-version: "25"
           distribution: "temurin"
 
-      - name: Setup Gradle
-        if: steps.check.outputs.skip != 'true'
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          validate-wrappers: false
-
       - name: Decode keystore
         if: steps.check.outputs.skip != 'true'
         shell: bash
@@ -285,6 +279,8 @@ jobs:
           ./gradlew \
             :app:tasks \
             --no-daemon \
+            --no-build-cache \
+            --no-configuration-cache \
             --stacktrace
 
       - name: Build F-Droid Release APKs
@@ -296,6 +292,8 @@ jobs:
           ./gradlew \
             :app:assembleFdroidRelease \
             --no-daemon \
+            --no-build-cache \
+            --no-configuration-cache \
             --stacktrace
 
       - name: Prepare APK artifacts
